@@ -1,0 +1,143 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1"/>
+  <title>Facebook Live (Flask)</title>
+  <style>
+    body { font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; margin: 2rem; }
+    header { display:flex; align-items:center; gap:1rem; margin-bottom:1.25rem; }
+    .card { border:1px solid #e5e7eb; border-radius:12px; padding:1rem; max-width:900px; }
+    .row { display:flex; gap:.75rem; margin:.5rem 0; flex-wrap:wrap; align-items: center; }
+    input, select, textarea { padding:.5rem; border:1px solid #d1d5db; border-radius:8px; min-width:260px; }
+    button { padding:.6rem 1rem; border-radius:10px; border:1px solid #111827; background:#111827; color:white; cursor:pointer; }
+    button.secondary { background:white; color:#111827; }
+    button:disabled { opacity:.6; cursor:not-allowed; }
+    pre { background:#0b1020; color:#d1d5db; padding:1rem; border-radius:12px; overflow:auto; }
+    .muted { color:#6b7280; font-size:.9rem; }
+    .pill { display:inline-block; padding:.25rem .6rem; border-radius:999px; background:#eef2ff; color:#1f2937; font-size:.8rem; }
+    .copybar { display:flex; gap:.5rem; align-items:center; margin:.25rem 0 .5rem 0; }
+  </style>
+</head>
+<body>
+<header>
+  <h2>Facebook Live (Flask) — 1080p local ffmpeg</h2>
+  <div style="margin-left:auto">
+    {% if logged_in %}<a href="/logout">Logout</a>{% endif %}
+  </div>
+</header>
+
+{% if not logged_in %}
+  <div class="card">
+    <p><strong>Step 1:</strong> Login and grant permissions.</p>
+    <a href="/login"><button>Login with Facebook</button></a>
+    <p class="muted">Valid OAuth Redirect URI must be <code>http://localhost:5000/callback</code>.</p>
+  </div>
+{% else %}
+  <div class="card">
+    <p><strong>Step 2:</strong> Create a Live on your <span class="pill">Profile</span> or a <span class="pill">Page</span>. Then copy a 1080p ffmpeg command to run on your own machine.</p>
+    <form id="createForm" class="row" onsubmit="return createLive(event)">
+      <div>
+        <label><input type="radio" name="target" value="user" checked onchange="toggleTarget()"> Profile</label>
+        &nbsp;&nbsp;
+        <label><input type="radio" name="target" value="page" onchange="toggleTarget()"> Page</label>
+      </div>
+
+      <select name="page_id" id="page_id" disabled>
+        <option value="" selected>Choose a Page (for Page live)</option>
+        {% for p in pages %}
+          <option value="{{ p.id }}">{{ p.name }} ({{ p.id }})</option>
+        {% endfor %}
+      </select>
+
+      <input name="title" placeholder="Title (optional)"/>
+      <input name="description" placeholder="Description (optional)"/>
+      <button id="createBtn" type="submit">Create Live & Get Ingest URL</button>
+    </form>
+  </div>
+
+  <div id="liveResult" style="margin-top:1rem;"></div>
+
+  <script>
+    function toggleTarget() {
+      const isPage = document.querySelector('input[name="target"][value="page"]').checked;
+      document.getElementById('page_id').disabled = !isPage;
+    }
+    toggleTarget();
+
+    let currentLive = null; // { live_video_id, chosen_ingest_url }
+
+    function copyText(id) {
+      const el = document.getElementById(id);
+      if (!el) return;
+      const text = el.innerText;
+      navigator.clipboard.writeText(text).then(() => {
+        alert('Copied!');
+      });
+    }
+
+    async function createLive(e) {
+      e.preventDefault();
+      const form = document.getElementById('createForm');
+      const data = new FormData(form);
+      const btn = document.getElementById('createBtn');
+      btn.disabled = true; btn.textContent = 'Creating...';
+      try {
+        const resp = await fetch('/create_live', { method: 'POST', body: data });
+        const json = await resp.json();
+        if (!resp.ok) throw new Error(JSON.stringify(json));
+        currentLive = { live_video_id: json.live_video_id, ingest: json.chosen_ingest_url };
+        document.getElementById('liveResult').innerHTML = renderResult(json);
+      } catch (err) {
+        document.getElementById('liveResult').innerHTML = '<h3>Error</h3><pre>'+ err +'</pre>';
+      } finally {
+        btn.disabled = false; btn.textContent = 'Create Live & Get Ingest URL';
+      }
+      return false;
+    }
+
+    function renderResult(json) {
+      const liveId = json.live_video_id;
+      const ingest = json.chosen_ingest_url || '';
+      const bashId = "bash_" + liveId;
+      const pwshId = "pwsh_" + liveId;
+
+      return `
+        <div class="card">
+          <p><strong>Live created.</strong> ID: <code>${liveId}</code></p>
+          <p><strong>Ingest URL:</strong> <code>${ingest}</code></p>
+
+          <div class="row" style="align-items:flex-start">
+            <div style="flex:1; min-width:300px">
+              <div class="copybar"><strong>macOS / Linux</strong> <button class="secondary" onclick="copyText('${bashId}')">Copy</button></div>
+              <pre id="${bashId}">${json.ffmpeg_1080?.bash || ''}</pre>
+            </div>
+            <div style="flex:1; min-width:300px">
+              <div class="copybar"><strong>Windows (PowerShell/CMD)</strong> <button class="secondary" onclick="copyText('${pwshId}')">Copy</button></div>
+              <pre id="${pwshId}">${json.ffmpeg_1080?.powershell || ''}</pre>
+            </div>
+          </div>
+
+          <div class="row">
+            <button class="secondary" onclick="endLive('${liveId}')">End Live on Facebook</button>
+          </div>
+
+          <p class="muted">Tip: Replace <code>/path/to/video.mp4</code> in the command with your actual file path.<br/>
+          To stop the stream, end ffmpeg locally (Ctrl+C) and/or click "End Live on Facebook".</p>
+        </div>`;
+    }
+
+    async function endLive(liveId) {
+      if (!confirm('End this Live on Facebook?')) return;
+      const resp = await fetch('/end_live', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/x-www-form-urlencoded'},
+        body: new URLSearchParams({ live_id: liveId })
+      });
+      const json = await resp.json();
+      alert(json.ok ? 'Ended on Facebook.' : 'Failed to end on Facebook.');
+    }
+  </script>
+{% endif %}
+</body>
+</html>
